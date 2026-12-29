@@ -192,6 +192,39 @@ func ParseEditBlocks(input, marker string) ([]EditBlock, error) {
 	return blocks, nil
 }
 
+// wholeLineDeletion finds a deletion that covers complete lines. It returns the
+// range to remove, including the following line break when appropriate.
+func wholeLineDeletion(content, old string) (int, int, bool) {
+	if old == "" {
+		return 0, 0, false
+	}
+	start := strings.Index(content, old)
+	if start < 0 {
+		return 0, 0, false
+	}
+	startsWithBreak := strings.HasPrefix(old, "\n") || strings.HasPrefix(old, "\r\n")
+	if !startsWithBreak && start > 0 && content[start-1] != '\n' {
+		return 0, 0, false
+	}
+	end := start + len(old)
+	if strings.HasSuffix(old, "\n") || end == len(content) {
+		return start, end, true
+	}
+	if end < len(content) && content[end] == '\n' {
+		if startsWithBreak {
+			return start, end, true
+		}
+		return start, end + 1, true
+	}
+	if end+1 < len(content) && content[end] == '\r' && content[end+1] == '\n' {
+		if startsWithBreak {
+			return start, end, true
+		}
+		return start, end + 2, true
+	}
+	return 0, 0, false
+}
+
 // ApplyEditBlocks validates every block against an in-memory sequential result,
 // then performs one atomic write. A failed block leaves the simulated content
 // unchanged so later blocks can still be diagnosed.
@@ -246,6 +279,12 @@ func ApplyEditBlocks(acc *Access, path, cwd string, blocks []EditBlock, dryRun b
 			})
 			continue
 		}
+		if block.New == "" {
+			if start, end, ok := wholeLineDeletion(simulated, block.Old); ok {
+				simulated = simulated[:start] + simulated[end:]
+				continue
+			}
+		}
 		simulated = strings.Replace(simulated, block.Old, block.New, 1)
 	}
 	if len(failures) != 0 {
@@ -254,9 +293,17 @@ func ApplyEditBlocks(acc *Access, path, cwd string, blocks []EditBlock, dryRun b
 
 	added, removed := 0, 0
 	diff := ""
+	fallback := editDiffNeedsFallback(original, simulated)
+	if fallback {
+		added, removed = countEditBlockLines(blocks)
+	}
 	if dryRun {
-		diff, added, removed = makeEditDiff(original, simulated)
-	} else {
+		var diffAdded, diffRemoved int
+		diff, diffAdded, diffRemoved = makeEditDiff(original, simulated)
+		if !fallback {
+			added, removed = diffAdded, diffRemoved
+		}
+	} else if !fallback {
 		added, removed = countEditChanges(original, simulated)
 	}
 	result := EditBlocksResult{Blocks: len(blocks), LinesAdded: added, LinesRemoved: removed, Diff: diff}
@@ -293,6 +340,12 @@ func closestEditLine(content, old string, count int) (int, string) {
 	decoded, kinds := interpretEditEscapes(old)
 	if len(kinds) != 0 && decoded != old && strings.Contains(content, decoded) {
 		return editLineAt(content, strings.Index(content, decoded))
+	}
+	for _, base := range []string{old, decoded} {
+		crlf := replaceBareLFWithCRLF(base)
+		if crlf != base && strings.Contains(content, crlf) {
+			return editLineAt(content, strings.Index(content, crlf))
+		}
 	}
 	return closestSimilarEditLine(content, old)
 }
@@ -381,12 +434,47 @@ func interpretEditEscapes(old string) (string, []string) {
 	return b.String(), kinds
 }
 
+func replaceBareLFWithCRLF(text string) string {
+	var b strings.Builder
+	for index := 0; index < len(text); index++ {
+		if text[index] == '\n' && (index == 0 || text[index-1] != '\r') {
+			b.WriteByte('\r')
+		}
+		b.WriteByte(text[index])
+	}
+	return b.String()
+}
+
 func editEscapeHint(old, content string) string {
 	decoded, kinds := interpretEditEscapes(old)
-	if len(kinds) == 0 || decoded == old || !strings.Contains(content, decoded) {
+	reasons := make([]string, 0, len(kinds)+1)
+	seen := make(map[string]bool)
+	addReason := func(reason string) {
+		if !seen[reason] {
+			seen[reason] = true
+			reasons = append(reasons, reason)
+		}
+	}
+	if len(kinds) != 0 && decoded != old && strings.Contains(content, decoded) {
+		for _, kind := range kinds {
+			addReason(kind)
+		}
+	}
+	for _, base := range []string{old, decoded} {
+		crlf := replaceBareLFWithCRLF(base)
+		if crlf != base && strings.Contains(content, crlf) {
+			if base == decoded {
+				for _, kind := range kinds {
+					addReason(kind)
+				}
+			}
+			addReason("CRLF line breaks")
+		}
+	}
+	if len(reasons) == 0 {
 		return ""
 	}
-	return "old text not found; interpreting " + strings.Join(kinds, " and ") + " would match"
+	return "old text not found; interpreting " + strings.Join(reasons, " and ") + " would match"
 }
 
 func editRawLines(input string) []string {
@@ -420,24 +508,60 @@ type editDiffOperation struct {
 	raw  string
 }
 
+// editDiffParts removes equal lines at both ends before applying the size guard.
+func editDiffParts(beforeLines, afterLines []string) (beforeMiddle, afterMiddle, prefix, suffix []string) {
+	prefixCount := 0
+	for prefixCount < len(beforeLines) && prefixCount < len(afterLines) && beforeLines[prefixCount] == afterLines[prefixCount] {
+		prefixCount++
+	}
+	suffixCount := 0
+	maxSuffix := min(len(beforeLines), len(afterLines)) - prefixCount
+	for suffixCount < maxSuffix && beforeLines[len(beforeLines)-1-suffixCount] == afterLines[len(afterLines)-1-suffixCount] {
+		suffixCount++
+	}
+	beforeMiddle = beforeLines[prefixCount : len(beforeLines)-suffixCount]
+	afterMiddle = afterLines[prefixCount : len(afterLines)-suffixCount]
+	prefix = beforeLines[:prefixCount]
+	suffix = beforeLines[len(beforeLines)-suffixCount:]
+	return beforeMiddle, afterMiddle, prefix, suffix
+}
+
+func editDiffNeedsFallback(before, after string) bool {
+	beforeMiddle, afterMiddle, _, _ := editDiffParts(editRawLines(before), editRawLines(after))
+	return len(beforeMiddle) > 2000 || len(afterMiddle) > 2000 || len(beforeMiddle)*len(afterMiddle) > 1000000
+}
+
+func countEditBlockLines(blocks []EditBlock) (int, int) {
+	added, removed := 0, 0
+	for _, block := range blocks {
+		removed += len(splitEditInputLines(block.Old))
+		added += len(splitEditInputLines(block.New))
+	}
+	return added, removed
+}
+
 func editDiffOperations(beforeLines, afterLines []string) []editDiffOperation {
+	beforeMiddle, afterMiddle, prefix, suffix := editDiffParts(beforeLines, afterLines)
 	operations := make([]editDiffOperation, 0, len(beforeLines)+len(afterLines))
-	if len(beforeLines)*len(afterLines) > 1000000 || len(beforeLines) > 2000 || len(afterLines) > 2000 {
-		for _, line := range beforeLines {
+	for _, line := range prefix {
+		operations = append(operations, editDiffOperation{kind: ' ', raw: line})
+	}
+	if len(beforeMiddle) > 2000 || len(afterMiddle) > 2000 || len(beforeMiddle)*len(afterMiddle) > 1000000 {
+		for _, line := range beforeMiddle {
 			operations = append(operations, editDiffOperation{kind: '-', raw: line})
 		}
-		for _, line := range afterLines {
+		for _, line := range afterMiddle {
 			operations = append(operations, editDiffOperation{kind: '+', raw: line})
 		}
 	} else {
-		n, m := len(beforeLines), len(afterLines)
+		n, m := len(beforeMiddle), len(afterMiddle)
 		lcs := make([][]int, n+1)
 		for i := range lcs {
 			lcs[i] = make([]int, m+1)
 		}
 		for i := n - 1; i >= 0; i-- {
 			for j := m - 1; j >= 0; j-- {
-				if beforeLines[i] == afterLines[j] {
+				if beforeMiddle[i] == afterMiddle[j] {
 					lcs[i][j] = lcs[i+1][j+1] + 1
 				} else {
 					lcs[i][j] = max(lcs[i+1][j], lcs[i][j+1])
@@ -446,31 +570,111 @@ func editDiffOperations(beforeLines, afterLines []string) []editDiffOperation {
 		}
 		for i, j := 0, 0; i < n || j < m; {
 			switch {
-			case i < n && j < m && beforeLines[i] == afterLines[j]:
-				operations = append(operations, editDiffOperation{kind: ' ', raw: beforeLines[i]})
+			case i < n && j < m && beforeMiddle[i] == afterMiddle[j]:
+				operations = append(operations, editDiffOperation{kind: ' ', raw: beforeMiddle[i]})
 				i++
 				j++
 			case j < m && (i == n || lcs[i][j+1] >= lcs[i+1][j]):
-				operations = append(operations, editDiffOperation{kind: '+', raw: afterLines[j]})
+				operations = append(operations, editDiffOperation{kind: '+', raw: afterMiddle[j]})
 				j++
 			default:
-				operations = append(operations, editDiffOperation{kind: '-', raw: beforeLines[i]})
+				operations = append(operations, editDiffOperation{kind: '-', raw: beforeMiddle[i]})
 				i++
 			}
 		}
 	}
+	for _, line := range suffix {
+		operations = append(operations, editDiffOperation{kind: ' ', raw: line})
+	}
 	return operations
+}
+
+// editDiffHunks returns inclusive operation ranges with three context lines.
+func editDiffHunks(operations []editDiffOperation) [][2]int {
+	changes := make([]int, 0)
+	for index, operation := range operations {
+		if operation.kind != ' ' {
+			changes = append(changes, index)
+		}
+	}
+	if len(changes) == 0 {
+		return nil
+	}
+	type cluster struct{ first, last int }
+	clusters := make([]cluster, 0, len(changes))
+	first, last := changes[0], changes[0]
+	for _, change := range changes[1:] {
+		context := 0
+		for index := last + 1; index < change; index++ {
+			if operations[index].kind == ' ' {
+				context++
+			}
+		}
+		if context > 6 {
+			clusters = append(clusters, cluster{first: first, last: last})
+			first = change
+		}
+		last = change
+	}
+	clusters = append(clusters, cluster{first: first, last: last})
+
+	hunks := make([][2]int, 0, len(clusters))
+	for _, cluster := range clusters {
+		start := max(0, cluster.first-3)
+		end := min(len(operations)-1, cluster.last+3)
+		if len(hunks) > 0 && start <= hunks[len(hunks)-1][1]+1 {
+			hunks[len(hunks)-1][1] = end
+			continue
+		}
+		hunks = append(hunks, [2]int{start, end})
+	}
+	return hunks
+}
+
+func editHunkNumbers(operations []editDiffOperation, start, end int) (int, int, int, int) {
+	oldStart, newStart := 1, 1
+	for index := 0; index < start; index++ {
+		if operations[index].kind != '+' {
+			oldStart++
+		}
+		if operations[index].kind != '-' {
+			newStart++
+		}
+	}
+	oldCount, newCount := 0, 0
+	for index := start; index <= end; index++ {
+		if operations[index].kind != '+' {
+			oldCount++
+		}
+		if operations[index].kind != '-' {
+			newCount++
+		}
+	}
+	if oldCount == 0 {
+		oldStart--
+	}
+	if newCount == 0 {
+		newStart--
+	}
+	return oldStart, oldCount, newStart, newCount
+}
+
+func writeEditDiffOperation(b *strings.Builder, operation editDiffOperation) {
+	b.WriteByte(operation.kind)
+	b.WriteString(trimEditLineEnding(operation.raw))
+	b.WriteByte(10)
+	if !strings.HasSuffix(operation.raw, "\n") {
+		b.WriteString(`\ No newline at end of file`)
+		b.WriteByte(10)
+	}
 }
 
 func makeEditDiff(before, after string) (string, int, int) {
 	if before == after {
 		return "no changes\n", 0, 0
 	}
-	beforeLines := editRawLines(before)
-	afterLines := editRawLines(after)
-
-	operations := editDiffOperations(beforeLines, afterLines)
-
+	operations := editDiffOperations(editRawLines(before), editRawLines(after))
+	hunks := editDiffHunks(operations)
 	var b strings.Builder
 	b.WriteString("--- before")
 	b.WriteByte(10)
@@ -478,18 +682,19 @@ func makeEditDiff(before, after string) (string, int, int) {
 	b.WriteByte(10)
 	added, removed := 0, 0
 	for _, operation := range operations {
-		b.WriteByte(operation.kind)
-		b.WriteString(trimEditLineEnding(operation.raw))
-		b.WriteByte(10)
-		if !strings.HasSuffix(operation.raw, "\n") {
-			b.WriteString(`\ No newline at end of file`)
-			b.WriteByte(10)
-		}
 		switch operation.kind {
 		case '+':
 			added++
 		case '-':
 			removed++
+		}
+	}
+	for _, hunk := range hunks {
+		oldStart, oldCount, newStart, newCount := editHunkNumbers(operations, hunk[0], hunk[1])
+		fmt.Fprintf(&b, "@@ -%d,%d +%d,%d @@", oldStart, oldCount, newStart, newCount)
+		b.WriteByte(10)
+		for index := hunk[0]; index <= hunk[1]; index++ {
+			writeEditDiffOperation(&b, operations[index])
 		}
 	}
 	return b.String(), added, removed

@@ -104,11 +104,27 @@ new text
 - Marker lines count only when they are alone on a line. Use `--marker PREFIX` for files containing marker-like text.
 - The line ending immediately before a marker is structural. Add a blank content line when the text itself needs a trailing line break.
 - `--dry-run` shows the diff and writes nothing. A normal successful call reports blocks applied and lines added/removed.
+- Equal prefix and suffix lines are skipped before diff comparison. `--dry-run` emits unified `@@` hunks with three context lines.
+
+### Whole-line deletion
+
+When the replace part has no lines and the old text covers whole lines, files-rw also removes their line break. Deleting `b` from three lines `a`, `b`, `c` leaves `a`, `c`, not an empty line. If the old text is only part of a line, only that text is removed and the line break stays.
+
+```yaml
+command: files-rw
+args: [edit, example.txt, --blocks]
+stdin: |
+  <<<<<<< SEARCH
+  b
+  =======
+  >>>>>>> REPLACE
+```
 
 ## Hints never change the text
 
 - `write` and `append` keep input verbatim. If it contains two or more spelled-out `\n` sequences and no real line break, a single warning is written to stderr after the successful call.
 - If an `edit` old text is not found, but would match with `\n`, `\t`, or doubled backslashes interpreted as real characters, a hint is written to stderr. The tool never applies that interpretation by itself.
+- If the file uses CRLF and the old text would match after bare LF line breaks are converted to CRLF, the hint says so. No conversion is applied automatically.
 - Hints do not change the exit status of a successful write or append.
 
 `append` is verbatim: no newlines, whitespace, or separators are added. It is an in-place append, not the atomic swap used by `write`.
