@@ -110,3 +110,33 @@ func TestEditDiffCountsAgreeWithDryRunDiff(t *testing.T) {
 		t.Fatalf("diff counts %d/%d differ from normal counts %d/%d", added, removed, countAdded, countRemoved)
 	}
 }
+
+func TestEditDiffEdgeCases(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		before, after  string
+		added, removed int
+	}{
+		{name: "identical", before: "same\n", after: "same\n", added: 0, removed: 0},
+		{name: "empty before", before: "", after: "x\n", added: 1, removed: 0},
+		{name: "empty after", before: "x\n", after: "", added: 0, removed: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, added, removed := makeEditDiff(test.before, test.after)
+			countAdded, countRemoved := countEditChanges(test.before, test.after)
+			if added != test.added || removed != test.removed || countAdded != added || countRemoved != removed {
+				t.Fatalf("diff %d/%d, normal %d/%d, want %d/%d", added, removed, countAdded, countRemoved, test.added, test.removed)
+			}
+		})
+	}
+
+	t.Run("large fallback", func(t *testing.T) {
+		before := strings.Repeat("same\n", 2001)
+		after := "different\n"
+		_, added, removed := makeEditDiff(before, after)
+		countAdded, countRemoved := countEditChanges(before, after)
+		if added != 1 || removed != 2001 || countAdded != added || countRemoved != removed {
+			t.Fatalf("fallback diff %d/%d, normal %d/%d", added, removed, countAdded, countRemoved)
+		}
+	})
+}
