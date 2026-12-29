@@ -12,6 +12,9 @@ import (
 type EditBlock struct {
 	Old string
 	New string
+	// NewLineCount distinguishes one blank replacement line from no replacement
+	// lines. Both forms can have New == "".
+	NewLineCount int
 }
 
 // EditBlockFailure describes one block that did not match exactly once.
@@ -162,7 +165,7 @@ func ParseEditBlocks(input, marker string) ([]EditBlock, error) {
 			if oldText == "" {
 				return nil, fmt.Errorf("block %d: SEARCH text must not be empty", blockNumber)
 			}
-			blocks = append(blocks, EditBlock{Old: oldText, New: newText})
+			blocks = append(blocks, EditBlock{Old: oldText, New: newText, NewLineCount: len(newLines)})
 			state = 0
 			continue
 		case line.text == searchMarker || line.text == separatorMarker || line.text == replaceMarker:
@@ -279,7 +282,7 @@ func ApplyEditBlocks(acc *Access, path, cwd string, blocks []EditBlock, dryRun b
 			})
 			continue
 		}
-		if block.New == "" {
+		if block.New == "" && block.NewLineCount == 0 {
 			if start, end, ok := wholeLineDeletion(simulated, block.Old); ok {
 				simulated = simulated[:start] + simulated[end:]
 				continue
@@ -535,7 +538,11 @@ func countEditBlockLines(blocks []EditBlock) (int, int) {
 	added, removed := 0, 0
 	for _, block := range blocks {
 		removed += len(splitEditInputLines(block.Old))
-		added += len(splitEditInputLines(block.New))
+		if block.NewLineCount > 0 {
+			added += block.NewLineCount
+		} else if block.New != "" {
+			added += len(splitEditInputLines(block.New))
+		}
 	}
 	return added, removed
 }

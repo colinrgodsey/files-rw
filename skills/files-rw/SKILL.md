@@ -108,7 +108,7 @@ new text
 
 ### Whole-line deletion
 
-When the replace part has no lines and the old text covers whole lines, files-rw also removes their line break. Deleting `b` from three lines `a`, `b`, `c` leaves `a`, `c`, not an empty line. If the old text is only part of a line, only that text is removed and the line break stays.
+When the replace part has no lines and the old text covers whole lines, files-rw also removes their line break. Deleting `b` from three lines `a`, `b`, `c` leaves `a`, `c`, not an empty line. If the old text is only part of a line, only that text is removed and the line break stays. A replace part containing one blank line is different: it leaves an empty line instead of deleting the line and its break.
 
 ```yaml
 command: files-rw
