@@ -21,6 +21,12 @@ w: output
 
 `read`, `write`, `edit`, `patch`, `copy`, `move`, `delete`, `list`, `tail`, `append`, `access` - each documented via `files-rw <command> --help`. There's no separate directory-creation command: `write` and `append` both create missing parent directories as a side effect.
 
+### Multiple exact edits
+
+`files-rw edit <path> --blocks` reads plain-text SEARCH/REPLACE blocks from standard input. Blocks are validated all-or-nothing, applied in order, and written atomically with the file mode preserved. Use `--dry-run` for a diff without writing, and `--marker PREFIX` when marker-like text occurs in the file.
+
+`write` and `append` remain verbatim. They emit a stderr warning when input contains multiple spelled-out `\n` sequences and no real line break; an `edit` miss can also emit an escape-interpretation hint without applying it. See the bundled skill for tool-call examples with real multiline `stdin`.
+
 ## Install
 
 Requires Go 1.21+ (no CGO). Install the latest release directly:

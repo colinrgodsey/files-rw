@@ -422,7 +422,7 @@ func EditFile(acc *Access, path, cwd string, oldStr, newStr string, replaceAll b
 
 	count := strings.Count(content, oldStr)
 	if count == 0 {
-		return fmt.Errorf("old string not found in %s", canonPath)
+		return &EditNotFoundError{Path: canonPath, hint: editEscapeHint(oldStr, content)}
 	}
 	if count > 1 && !replaceAll {
 		return fmt.Errorf("old string appears %d times in %s - supply more surrounding context to make it unique, or pass --replace-all", count, canonPath)

@@ -27,6 +27,9 @@ var (
 	editOld        string
 	editNew        string
 	editReplaceAll bool
+	editBlocks     bool
+	editDryRun     bool
+	editMarker     string
 
 	listLong      bool
 	listAll       bool
@@ -110,7 +113,13 @@ var writeCmd = &cobra.Command{
 		if len(data) == 0 && !writeAllowEmpty {
 			return fmt.Errorf("refusing to write empty content to %s - pass --allow-empty to write an empty file intentionally", args[0])
 		}
-		return filesrw.WriteFile(access, args[0], cwd, string(data))
+		err = filesrw.WriteFile(access, args[0], cwd, string(data))
+		if err == nil {
+			if warning := spelledNewlineWarning(string(data)); warning != "" {
+				fmt.Fprintln(cmd.ErrOrStderr(), warning)
+			}
+		}
+		return err
 	},
 }
 
@@ -171,9 +180,45 @@ var deleteCmd = &cobra.Command{
 var editCmd = &cobra.Command{
 	Use:   "edit <path>",
 	Short: "Replace exact text in a file",
-	Long:  "Replace an exact string in a text file with new content. Rejects zero or multiple matches unless --replace-all is specified.",
+	Long:  "Replace an exact string in a text file with new content. Rejects zero or multiple matches unless --replace-all is specified. With --blocks, read plain-text SEARCH/REPLACE blocks from stdin; --dry-run shows a diff without writing, and --marker selects a custom marker prefix.",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if editBlocks {
+			if cmd.Flags().Changed("old") || cmd.Flags().Changed("new") || cmd.Flags().Changed("replace-all") {
+				return fmt.Errorf("--blocks cannot be combined with --old, --new, or --replace-all")
+			}
+			cwd, err := os.Getwd()
+			if err != nil {
+				return fmt.Errorf("failed to get working directory: %w", err)
+			}
+			access, err := filesrw.LoadAccess(cwd)
+			if err != nil {
+				return err
+			}
+			data, err := io.ReadAll(cmd.InOrStdin())
+			if err != nil {
+				return fmt.Errorf("failed to read edit blocks from stdin: %w", err)
+			}
+			blocks, err := filesrw.ParseEditBlocks(string(data), editMarker)
+			if err != nil {
+				return err
+			}
+			result, err := filesrw.ApplyEditBlocks(access, args[0], cwd, blocks, editDryRun)
+			if err != nil {
+				printEditDiagnostics(cmd, err)
+				return err
+			}
+			if editDryRun {
+				fmt.Fprint(cmd.OutOrStdout(), result.Diff)
+			} else {
+				fmt.Fprintf(cmd.OutOrStdout(), "blocks applied: %d; lines added: %d; lines removed: %d", result.Blocks, result.LinesAdded, result.LinesRemoved)
+				fmt.Fprintln(cmd.OutOrStdout())
+			}
+			return nil
+		}
+		if editDryRun || editMarker != "" {
+			return fmt.Errorf("--dry-run and --marker require --blocks")
+		}
 		if !cmd.Flags().Changed("old") {
 			return fmt.Errorf("--old string flag is required")
 		}
@@ -185,8 +230,27 @@ var editCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		return filesrw.EditFile(access, args[0], cwd, editOld, editNew, editReplaceAll)
+		err = filesrw.EditFile(access, args[0], cwd, editOld, editNew, editReplaceAll)
+		if err != nil {
+			printEditDiagnostics(cmd, err)
+		}
+		return err
 	},
+}
+
+func printEditDiagnostics(cmd *cobra.Command, err error) {
+	if diagnostic, ok := err.(interface{ Diagnostics() []string }); ok {
+		for _, message := range diagnostic.Diagnostics() {
+			fmt.Fprintln(cmd.ErrOrStderr(), message)
+		}
+	}
+}
+
+func spelledNewlineWarning(data string) string {
+	if strings.Count(data, "\\n") >= 2 && !strings.ContainsAny(data, "\r\n") {
+		return `files-rw: warning: multiple literal \n sequences and no real line break; input was kept verbatim`
+	}
+	return ""
 }
 
 var patchCmd = &cobra.Command{
@@ -321,7 +385,13 @@ var appendCmd = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("failed to read content from stdin: %w", err)
 		}
-		return filesrw.AppendFile(access, args[0], cwd, string(data))
+		err = filesrw.AppendFile(access, args[0], cwd, string(data))
+		if err == nil {
+			if warning := spelledNewlineWarning(string(data)); warning != "" {
+				fmt.Fprintln(cmd.ErrOrStderr(), warning)
+			}
+		}
+		return err
 	},
 }
 
@@ -460,6 +530,9 @@ func init() {
 	editCmd.Flags().StringVar(&editOld, "old", "", "exact string to replace (required)")
 	editCmd.Flags().StringVar(&editNew, "new", "", "replacement string")
 	editCmd.Flags().BoolVar(&editReplaceAll, "replace-all", false, "replace all occurrences instead of requiring uniqueness")
+	editCmd.Flags().BoolVar(&editBlocks, "blocks", false, "read plain-text SEARCH/REPLACE blocks from stdin")
+	editCmd.Flags().BoolVar(&editDryRun, "dry-run", false, "show the edit diff without writing (requires --blocks)")
+	editCmd.Flags().StringVar(&editMarker, "marker", "", "custom marker prefix; markers are PREFIX SEARCH, PREFIX, and PREFIX REPLACE (requires --blocks)")
 
 	listCmd.Flags().BoolVarP(&listLong, "long", "l", false, "use long listing format")
 	listCmd.Flags().BoolVarP(&listAll, "all", "a", false, "do not ignore entries starting with .")
