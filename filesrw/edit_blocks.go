@@ -402,25 +402,17 @@ func countEditChanges(before, after string) (int, int) {
 	if before == after {
 		return 0, 0
 	}
-	beforeLines := editRawLines(before)
-	afterLines := editRawLines(after)
-	if len(beforeLines) > 2000 || len(afterLines) > 2000 || len(beforeLines)*len(afterLines) > 1000000 {
-		return len(afterLines), len(beforeLines)
-	}
-	previous := make([]int, len(afterLines)+1)
-	for i := len(beforeLines) - 1; i >= 0; i-- {
-		current := make([]int, len(afterLines)+1)
-		for j := len(afterLines) - 1; j >= 0; j-- {
-			if beforeLines[i] == afterLines[j] {
-				current[j] = previous[j+1] + 1
-			} else {
-				current[j] = max(previous[j], current[j+1])
-			}
+	operations := editDiffOperations(editRawLines(before), editRawLines(after))
+	added, removed := 0, 0
+	for _, operation := range operations {
+		switch operation.kind {
+		case '+':
+			added++
+		case '-':
+			removed++
 		}
-		previous = current
 	}
-	common := previous[0]
-	return len(afterLines) - common, len(beforeLines) - common
+	return added, removed
 }
 
 type editDiffOperation struct {
@@ -428,13 +420,7 @@ type editDiffOperation struct {
 	raw  string
 }
 
-func makeEditDiff(before, after string) (string, int, int) {
-	if before == after {
-		return "no changes\n", 0, 0
-	}
-	beforeLines := editRawLines(before)
-	afterLines := editRawLines(after)
-
+func editDiffOperations(beforeLines, afterLines []string) []editDiffOperation {
 	operations := make([]editDiffOperation, 0, len(beforeLines)+len(afterLines))
 	if len(beforeLines)*len(afterLines) > 1000000 || len(beforeLines) > 2000 || len(afterLines) > 2000 {
 		for _, line := range beforeLines {
@@ -473,6 +459,17 @@ func makeEditDiff(before, after string) (string, int, int) {
 			}
 		}
 	}
+	return operations
+}
+
+func makeEditDiff(before, after string) (string, int, int) {
+	if before == after {
+		return "no changes\n", 0, 0
+	}
+	beforeLines := editRawLines(before)
+	afterLines := editRawLines(after)
+
+	operations := editDiffOperations(beforeLines, afterLines)
 
 	var b strings.Builder
 	b.WriteString("--- before")

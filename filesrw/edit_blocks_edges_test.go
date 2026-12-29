@@ -101,3 +101,12 @@ func TestApplyEditBlocksFailureHintUsesOriginalSnapshot(t *testing.T) {
 		t.Fatalf("hint should use original snapshot, not simulated content: %+v", blockErr.Failures)
 	}
 }
+
+func TestEditDiffCountsAgreeWithDryRunDiff(t *testing.T) {
+	before, after := "alpha\nbeta\ngamma\n", "beta\ndelta\n"
+	_, added, removed := makeEditDiff(before, after)
+	countAdded, countRemoved := countEditChanges(before, after)
+	if added != countAdded || removed != countRemoved {
+		t.Fatalf("diff counts %d/%d differ from normal counts %d/%d", added, removed, countAdded, countRemoved)
+	}
+}
