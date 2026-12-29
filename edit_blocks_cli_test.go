@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -223,6 +224,7 @@ func TestSpelledNewlineWarningBoundaries(t *testing.T) {
 		{name: "two escapes without real newline", input: "one\\ntwo\\n", want: true},
 		{name: "one escape", input: "one\\n", want: false},
 		{name: "real line breaks", input: "printf '%s\\n'\nprintf '%s\\n'\n", want: false},
+		{name: "doubled backslashes", input: `one\\ntwo\\n`, want: true},
 		{name: "plain text", input: "one two", want: false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -231,5 +233,18 @@ func TestSpelledNewlineWarningBoundaries(t *testing.T) {
 				t.Fatalf("warning=%v, want %v", got, test.want)
 			}
 		})
+	}
+}
+
+type testDiagnosticError struct{}
+
+func (testDiagnosticError) Error() string         { return "diagnostic" }
+func (testDiagnosticError) Diagnostics() []string { return []string{"wrapped hint"} }
+
+func TestEditDiagnosticsSurviveWrapping(t *testing.T) {
+	_, _, errOut := setupEditBlocksCLI(t, "w: .\n")
+	printEditDiagnostics(rootCmd, fmt.Errorf("wrapped: %w", testDiagnosticError{}))
+	if !strings.Contains(errOut.String(), "wrapped hint") {
+		t.Fatalf("wrapped diagnostic was lost: %q", errOut.String())
 	}
 }

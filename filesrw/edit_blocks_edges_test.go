@@ -89,3 +89,15 @@ func TestApplyEditBlocksFailureClosestLineUsesOriginal(t *testing.T) {
 		t.Fatalf("closest line should refer to original file: %+v", blockErr.Failures)
 	}
 }
+
+func TestApplyEditBlocksFailureHintUsesOriginalSnapshot(t *testing.T) {
+	_, acc, cwd := writeBlockFixture(t, "first\nsecond\n", 0o600)
+	_, err := ApplyEditBlocks(acc, "blocks.txt", cwd, []EditBlock{{Old: "first", New: "missing"}, {Old: "missing\\nsecond", New: "x"}}, false)
+	if err == nil {
+		t.Fatal("expected not-found error")
+	}
+	blockErr := err.(*EditBlocksError)
+	if len(blockErr.Failures) != 1 || blockErr.Failures[0].Hint != "" {
+		t.Fatalf("hint should use original snapshot, not simulated content: %+v", blockErr.Failures)
+	}
+}

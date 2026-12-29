@@ -2,6 +2,7 @@ package main
 
 import (
 	_ "embed"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -239,7 +240,8 @@ var editCmd = &cobra.Command{
 }
 
 func printEditDiagnostics(cmd *cobra.Command, err error) {
-	if diagnostic, ok := err.(interface{ Diagnostics() []string }); ok {
+	var diagnostic interface{ Diagnostics() []string }
+	if errors.As(err, &diagnostic) {
 		for _, message := range diagnostic.Diagnostics() {
 			fmt.Fprintln(cmd.ErrOrStderr(), message)
 		}

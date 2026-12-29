@@ -242,7 +242,7 @@ func ApplyEditBlocks(acc *Access, path, cwd string, blocks []EditBlock, dryRun b
 				Reason:      reason,
 				ClosestLine: line,
 				ClosestText: text,
-				Hint:        editEscapeHint(block.Old, simulated),
+				Hint:        editEscapeHint(block.Old, original),
 			})
 			continue
 		}
@@ -252,7 +252,13 @@ func ApplyEditBlocks(acc *Access, path, cwd string, blocks []EditBlock, dryRun b
 		return EditBlocksResult{}, &EditBlocksError{Path: canonPath, Failures: failures}
 	}
 
-	diff, added, removed := makeEditDiff(original, simulated)
+	added, removed := 0, 0
+	diff := ""
+	if dryRun {
+		diff, added, removed = makeEditDiff(original, simulated)
+	} else {
+		added, removed = countEditChanges(original, simulated)
+	}
 	result := EditBlocksResult{Blocks: len(blocks), LinesAdded: added, LinesRemoved: removed, Diff: diff}
 	if dryRun || simulated == original {
 		return result, nil
@@ -383,6 +389,40 @@ func editEscapeHint(old, content string) string {
 	return "old text not found; interpreting " + strings.Join(kinds, " and ") + " would match"
 }
 
+func editRawLines(input string) []string {
+	inputLines := splitEditInputLines(input)
+	lines := make([]string, len(inputLines))
+	for i := range inputLines {
+		lines[i] = inputLines[i].raw
+	}
+	return lines
+}
+
+func countEditChanges(before, after string) (int, int) {
+	if before == after {
+		return 0, 0
+	}
+	beforeLines := editRawLines(before)
+	afterLines := editRawLines(after)
+	if len(beforeLines) > 2000 || len(afterLines) > 2000 || len(beforeLines)*len(afterLines) > 1000000 {
+		return len(afterLines), len(beforeLines)
+	}
+	previous := make([]int, len(afterLines)+1)
+	for i := len(beforeLines) - 1; i >= 0; i-- {
+		current := make([]int, len(afterLines)+1)
+		for j := len(afterLines) - 1; j >= 0; j-- {
+			if beforeLines[i] == afterLines[j] {
+				current[j] = previous[j+1] + 1
+			} else {
+				current[j] = max(previous[j], current[j+1])
+			}
+		}
+		previous = current
+	}
+	common := previous[0]
+	return len(afterLines) - common, len(beforeLines) - common
+}
+
 type editDiffOperation struct {
 	kind byte
 	raw  string
@@ -392,16 +432,8 @@ func makeEditDiff(before, after string) (string, int, int) {
 	if before == after {
 		return "no changes\n", 0, 0
 	}
-	beforeInput := splitEditInputLines(before)
-	afterInput := splitEditInputLines(after)
-	beforeLines := make([]string, len(beforeInput))
-	afterLines := make([]string, len(afterInput))
-	for i := range beforeInput {
-		beforeLines[i] = beforeInput[i].raw
-	}
-	for i := range afterInput {
-		afterLines[i] = afterInput[i].raw
-	}
+	beforeLines := editRawLines(before)
+	afterLines := editRawLines(after)
 
 	operations := make([]editDiffOperation, 0, len(beforeLines)+len(afterLines))
 	if len(beforeLines)*len(afterLines) > 1000000 || len(beforeLines) > 2000 || len(afterLines) > 2000 {
