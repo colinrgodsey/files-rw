@@ -98,9 +98,7 @@ func splitEditInputLines(input string) []editInputLine {
 		}
 		raw := input[:index+1]
 		text := input[:index]
-		if strings.HasSuffix(text, "\r") {
-			text = text[:len(text)-1]
-		}
+		text = strings.TrimSuffix(text, "\r")
 		lines = append(lines, editInputLine{raw: raw, text: text})
 		input = input[index+1:]
 	}
@@ -108,15 +106,8 @@ func splitEditInputLines(input string) []editInputLine {
 }
 
 func trimEditLineEnding(raw string) string {
-	if strings.HasSuffix(raw, "\n") {
-		raw = raw[:len(raw)-1]
-		if strings.HasSuffix(raw, "\r") {
-			raw = raw[:len(raw)-1]
-		}
-	} else if strings.HasSuffix(raw, "\r") {
-		raw = raw[:len(raw)-1]
-	}
-	return raw
+	raw = strings.TrimSuffix(raw, "\n")
+	return strings.TrimSuffix(raw, "\r")
 }
 
 func joinEditContent(lines []string) string {
